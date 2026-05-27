@@ -1,0 +1,12 @@
+/* Basic reset for full screen VTuber app */
+html, body, #root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+body {
+  background-color: #202020;
+}
