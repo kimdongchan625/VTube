@@ -101,7 +101,11 @@ const Tracker: React.FC<TrackerProps> = ({ onResults }) => {
         let animationFrameId: number;
         const sendFrame = async () => {
             if (!videoElement.paused && !videoElement.ended) {
-                await holistic.send({ image: videoElement });
+                try {
+                    await holistic.send({ image: videoElement });
+                } catch (e) {
+                    console.error("MediaPipe Error:", e);
+                }
             }
             animationFrameId = requestAnimationFrame(sendFrame);
         };
@@ -148,6 +152,7 @@ const Tracker: React.FC<TrackerProps> = ({ onResults }) => {
       </select>
       <video
         ref={videoRef}
+        id="input-video"
         style={{ display: 'none' }}
       />
       <canvas

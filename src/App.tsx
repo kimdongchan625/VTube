@@ -7,7 +7,7 @@ import { Face, Pose, Hand, type TFace, type TPose, type THand } from 'kalidokit'
 
 console.log('App component loaded');
 
-const DEFAULT_VRM_URL = 'https://pixiv.github.io/three-vrm/examples/models/three-vrm-girl.vrm';
+const DEFAULT_VRM_URL = 'https://raw.githubusercontent.com/pixiv/three-vrm/master/packages/three-vrm/examples/models/three-vrm-girl.vrm';
 
 // Simple Lerp function for smoothing
 const lerp = (start: number, end: number, amt: number) => {
@@ -19,12 +19,22 @@ function App() {
   const [vrm, setVrm] = useState<VRM | null>(null);
   const [isTracking, setIsTracking] = useState<boolean>(true);
   const [bgColor, setBgColor] = useState<string>('#202020');
+  const [appMode, setAppMode] = useState<'vrm' | 'wooden' | 'bone'>('vrm');
+  const [rawLandmarks, setRawLandmarks] = useState<any>(null);
+  const [loadError, setLoadError] = useState<boolean>(false);
+  const [headPitchOffset, setHeadPitchOffset] = useState<number>(0.2); // Default offset for high camera
   const vrmRef = useRef<VRM | null>(null);
 
   const backgrounds = ['#202020', '#00ff00', '#000000'];
   const toggleBg = () => {
     const currentIndex = backgrounds.indexOf(bgColor);
     setBgColor(backgrounds[(currentIndex + 1) % backgrounds.length]);
+  };
+  
+  const toggleMode = () => {
+    if (appMode === 'vrm') setAppMode('wooden');
+    else if (appMode === 'wooden') setAppMode('bone');
+    else setAppMode('vrm');
   };
   
   // Ref to store previous rotations for smoothing
@@ -34,6 +44,7 @@ function App() {
     console.log('VRM Loaded successfully');
     setVrm(loadedVrm);
     vrmRef.current = loadedVrm;
+    setLoadError(false);
   }, []);
 
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -41,6 +52,7 @@ function App() {
     if (file) {
       const url = URL.createObjectURL(file);
       setVrmUrl(url);
+      setLoadError(false);
     }
   };
 
@@ -82,6 +94,13 @@ function App() {
         const riggedLeftHand = Hand.solve(leftHandLandmarks, 'Left');
         if (riggedLeftHand) rigHand(currentVrm, riggedLeftHand, 'Left');
       }
+
+      // Store raw landmarks for Skeleton Mode
+      if (poseWorldLandmarks) {
+        setRawLandmarks(poseWorldLandmarks);
+      } else if (poseLandmarks) {
+        setRawLandmarks(poseLandmarks);
+      }
       
     } catch (error) {
       console.error('Rigging Error:', error);
@@ -122,9 +141,12 @@ function App() {
     const neck = vrm.humanoid.getNormalizedBoneNode(VRMHumanBoneName.Neck);
     
     if (head && riggedFace.head) {
-        setSafeRotation('head', head, { x: riggedFace.head.x * 0.5, y: riggedFace.head.y * 0.5, z: riggedFace.head.z * 0.5 }, 0.4);
+        // Apply pitch offset (X-axis) to compensate for high camera angle
+        const adjustedX = riggedFace.head.x + headPitchOffset;
+        
+        setSafeRotation('head', head, { x: adjustedX * 0.5, y: riggedFace.head.y * 0.5, z: riggedFace.head.z * 0.5 }, 0.4);
         if (neck) {
-            setSafeRotation('neck', neck, { x: riggedFace.head.x * 0.5, y: riggedFace.head.y * 0.5, z: riggedFace.head.z * 0.5 }, 0.4);
+            setSafeRotation('neck', neck, { x: adjustedX * 0.5, y: riggedFace.head.y * 0.5, z: riggedFace.head.z * 0.5 }, 0.4);
         }
     }
 
@@ -136,21 +158,23 @@ function App() {
     vrm.expressionManager.setValue(VRMExpressionPresetName.Oo, isFinite(mouth.O) ? mouth.O : 0);
     vrm.expressionManager.setValue(VRMExpressionPresetName.Uu, isFinite(mouth.U) ? mouth.U : 0);
     
-    // Eyes: VRM 1.0 is 0(open)->1(closed). Kalidokit face.eye.l is usually 0(closed)->1(open) or similar.
-    // Let's adjust to be more responsive.
+    // Eyes
     const blinkLeft = isFinite(riggedFace.eye.l) ? riggedFace.eye.l : 0;
     const blinkRight = isFinite(riggedFace.eye.r) ? riggedFace.eye.r : 0;
 
     // VRM usually expects 1 for fully closed. 
-    // If the character is always "slitty", we might need to flip the logic.
-    vrm.expressionManager.setValue(VRMExpressionPresetName.BlinkLeft, blinkLeft > 0.5 ? 1 : 0);
-    vrm.expressionManager.setValue(VRMExpressionPresetName.BlinkRight, blinkRight > 0.5 ? 1 : 0);
+    // Thresholding to ensure eyes can fully open and close
+    const finalBlinkL = blinkLeft > 0.8 ? 1 : (blinkLeft < 0.3 ? 0 : blinkLeft);
+    const finalBlinkR = blinkRight > 0.8 ? 1 : (blinkRight < 0.3 ? 0 : blinkRight);
+
+    vrm.expressionManager.setValue(VRMExpressionPresetName.BlinkLeft, finalBlinkL);
+    vrm.expressionManager.setValue(VRMExpressionPresetName.BlinkRight, finalBlinkR);
   };
 
   const rigPose = (vrm: VRM, riggedPose: TPose) => {
     if (!vrm.humanoid) return;
 
-    const setBone = (boneName: VRMHumanBoneName, rotation: any, multiplier = 1) => {
+    const setBone = (boneName: VRMHumanBoneName, rotation: any, multiplier = 1.0, lerpPower = 0.1) => {
       if (!rotation) return;
       const bone = vrm.humanoid!.getNormalizedBoneNode(boneName);
       if (bone) {
@@ -158,14 +182,14 @@ function App() {
               x: rotation.x * multiplier,
               y: rotation.y * multiplier,
               z: rotation.z * multiplier
-          }, 0.2); // Slower lerp for body for more stability
+          }, lerpPower); 
       }
     };
 
     // Hips
     const hips = vrm.humanoid.getNormalizedBoneNode(VRMHumanBoneName.Hips);
     if (hips && riggedPose.Hips) {
-        if (riggedPose.Hips.rotation) setSafeRotation('Hips', hips, riggedPose.Hips.rotation, 0.2);
+        if (riggedPose.Hips.rotation) setSafeRotation('Hips', hips, riggedPose.Hips.rotation, 0.1);
         if (riggedPose.Hips.position) {
             hips.position.x = isFinite(riggedPose.Hips.position.x) ? -riggedPose.Hips.position.x : 0;
             hips.position.y = isFinite(riggedPose.Hips.position.y) ? riggedPose.Hips.position.y : 0;
@@ -173,15 +197,15 @@ function App() {
         }
     }
 
-    // Spine and Upper Body
-    setBone(VRMHumanBoneName.Spine, riggedPose.Spine);
-    setBone(VRMHumanBoneName.UpperChest, riggedPose.UpperChest);
+    // Upper Body
+    setBone(VRMHumanBoneName.Spine, riggedPose.Spine, 1.0, 0.08);
+    setBone(VRMHumanBoneName.UpperChest, riggedPose.UpperChest, 1.0, 0.08);
     
     // Arms
-    setBone(VRMHumanBoneName.RightUpperArm, riggedPose.RightUpperArm);
-    setBone(VRMHumanBoneName.RightLowerArm, riggedPose.RightLowerArm);
-    setBone(VRMHumanBoneName.LeftUpperArm, riggedPose.LeftUpperArm);
-    setBone(VRMHumanBoneName.LeftLowerArm, riggedPose.LeftLowerArm);
+    setBone(VRMHumanBoneName.RightUpperArm, riggedPose.RightUpperArm, 1.0, 0.1);
+    setBone(VRMHumanBoneName.RightLowerArm, riggedPose.RightLowerArm, 1.0, 0.1);
+    setBone(VRMHumanBoneName.LeftUpperArm, riggedPose.LeftUpperArm, 1.0, 0.1);
+    setBone(VRMHumanBoneName.LeftLowerArm, riggedPose.LeftLowerArm, 1.0, 0.1);
 
     // Legs
     setBone(VRMHumanBoneName.RightUpperLeg, riggedPose.RightUpperLeg);
@@ -219,11 +243,37 @@ function App() {
 
   return (
     <div className="App">
-      <VRMViewer vrmUrl={vrmUrl} onLoad={handleVrmLoad} bgColor={bgColor} />
+      <VRMViewer 
+        vrmUrl={vrmUrl} 
+        onLoad={handleVrmLoad} 
+        bgColor={bgColor} 
+        mode={appMode} 
+        poseLandmarks={rawLandmarks} 
+      />
       <Tracker onResults={handleResults} />
       <div className="overlay">
         <h1>Web VTuber Prototype</h1>
-        <div className="controls" style={{ marginTop: '10px', pointerEvents: 'auto', display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+        <div className="controls" style={{ marginTop: '10px', pointerEvents: 'auto', display: 'flex', gap: '10px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+          <div className="offset-controls" style={{ display: 'flex', alignItems: 'center', gap: '5px', backgroundColor: 'rgba(0,0,0,0.5)', padding: '5px 10px', borderRadius: '4px' }}>
+            <span style={{ fontSize: '0.8rem', fontWeight: 'bold' }}>고개 보정:</span>
+            <button onClick={() => setHeadPitchOffset(prev => prev + 0.05)} style={{ padding: '2px 8px', cursor: 'pointer' }}>↑</button>
+            <button onClick={() => setHeadPitchOffset(prev => prev - 0.05)} style={{ padding: '2px 8px', cursor: 'pointer' }}>↓</button>
+            <button onClick={() => setHeadPitchOffset(0)} style={{ padding: '2px 8px', cursor: 'pointer', fontSize: '0.7rem' }}>초기화</button>
+          </div>
+          <button 
+            onClick={toggleMode}
+            style={{
+              backgroundColor: appMode === 'vrm' ? '#0084ff' : (appMode === 'wooden' ? '#8B4513' : '#777'),
+              color: 'white',
+              padding: '8px 16px',
+              borderRadius: '4px',
+              cursor: 'pointer',
+              border: 'none',
+              fontWeight: 'bold'
+            }}
+          >
+            {appMode === 'vrm' ? '나무 인형 모드' : (appMode === 'wooden' ? '회색 뼈 모드' : '아바타 모드')}
+          </button>
           <button 
             onClick={toggleBg}
             style={{
@@ -271,7 +321,14 @@ function App() {
             style={{ display: 'none' }}
           />
         </div>
-        <p style={{ marginTop: '15px' }}>{vrm ? 'Avatar Loaded' : 'Loading Avatar...'}</p>
+        <p style={{ marginTop: '15px' }}>
+          {vrm ? 'Avatar Loaded' : (vrmUrl === DEFAULT_VRM_URL ? 'Loading Default Avatar...' : 'Loading Avatar...')}
+        </p>
+        {(!vrm && vrmUrl === DEFAULT_VRM_URL) && (
+            <p style={{ fontSize: '0.8rem', color: '#ffaaaa' }}>
+                기본 아바타 로딩 실패 시 [나의 VRM 아바타 올리기]를 이용해 주세요.
+            </p>
+        )}
       </div>
     </div>
   );
